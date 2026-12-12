@@ -1,6 +1,6 @@
 ---
-title: "Enterprise Flink SQL, Managed Through CMF"
-description: "A customer/click enrichment job submitted with plain Flink SQL, no custom JAR, running against a real Confluent Platform backend (Kafka, Schema Registry, Control Center) — all managed through Confluent Manager for Apache Flink."
+title: "From Clickstream to Customer Insight in Six SQL Statements"
+description: "A raw click says a user viewed a page. To act on it, you need to know who that customer is. Here's a streaming enrichment job built with plain Flink SQL on your own Kubernetes, with no custom JAR to build or ship."
 date: 2026-09-27
 tags: ["flink", "confluent-platform-for-flink", "cmf", "flink-sql", "kubernetes", "confluent-platform"]
 repo: "https://github.com/ohad-israeli/managed-flink-sql-demo"
@@ -8,155 +8,82 @@ status: "active"
 draft: false
 ---
 
-## What this repo demonstrates
+<figure>
+  <img
+    src="/diagrams/managed-flink-sql-demo-linkedin-hero.svg"
+    alt="Six SQL statements, no JAR to build. A clickstream is joined to customer data with plain Flink SQL on your own Kubernetes, managed through Confluent Manager for Apache Flink, producing enriched customer activity."
+  />
+</figure>
 
-A Flink SQL job — an enrichment join between a clickstream and a customer
-table — submitted with **no custom JAR**, running against a **real Confluent
-Platform backend** (Kafka, Schema Registry, Control Center, all deployed via
-Confluent for Kubernetes), with the whole thing managed through **Confluent
-Manager for Apache Flink (CMF)**. Everything — CMF, the Flink Kubernetes
-Operator, and Confluent Platform itself — runs on a single Kubernetes
-cluster on one existing box. No new cloud infrastructure, no separate bill.
+## The business need
+
+Picture a retailer or a media site. Every page view lands in Kafka as a thin event: a click ID, a user ID, a URL. Marketing, support and personalization teams all want the same thing: *which customer is this, right now?*
+
+Getting there usually means a custom Flink job: Java code, a build, a container image and someone to operate the cluster underneath. And for many organizations, regulated or simply committed to their own Kubernetes, a fully hosted service isn't the answer.
+
+## Who this helps
+
+- **Data teams** who know SQL and don't want to write and ship a streaming application.
+- **Platform teams** running Confluent Platform on their own Kubernetes who want one place to submit and track Flink work.
+- **Product and marketing owners** who need customer context on every event.
+- **Architects** weighing managed Flink against operating it themselves.
+
+## The approach
+
+**Confluent Manager for Apache Flink (CMF)** runs Flink SQL on your own Kubernetes, next to Confluent Platform. Everything is a SQL **Statement**: creating a table, seeding data, and the long-running join are the same kind of resource, submitted the same way, and tracked in one place.
 
 <figure>
   <img
     src="/diagrams/managed-flink-sql-demo.svg"
-    alt="A single minikube Kubernetes node hosts two namespaces: flink-sql-demo, running Confluent Manager for Apache Flink, the Flink Kubernetes Operator, and the running customer-click-enrichment SQL statement; and confluent, running a real Confluent Platform deployment (Kafka, Schema Registry, Control Center) installed via Confluent for Kubernetes. The Flink statement reads the clicks and customers topics and writes to customer_click_activity. Three separate UIs — CMF, the native Flink job dashboard, and Control Center — are reached from a Mac browser over one SSH tunnel."
+    alt="A Kubernetes cluster with two namespaces: one running Confluent Manager for Apache Flink, the Flink Kubernetes Operator and the running customer-click-enrichment SQL statement; the other running Confluent Platform (Kafka, Schema Registry, Control Center). The Flink statement reads the clicks and customers topics and writes to customer_click_activity."
   />
   <figcaption>
-    Two namespaces, one cluster. Editable source:{' '}
+    Two namespaces, one cluster. We ran it on a single-node minikube cluster. Editable source:
     <a href="/diagrams/managed-flink-sql-demo.drawio" download>managed-flink-sql-demo.drawio</a>.
   </figcaption>
 </figure>
 
-## Why this matters
-
-A common way teams evaluate stream processing is standing up open-source
-Apache Flink themselves — and discovering that "run a Flink cluster" is
-really "run a distributed system": high availability, upgrades, security,
-and resource isolation across every job anyone submits, all now the team's
-own responsibility. Confluent's pitch for Flink managed through CMF is
-specifically about removing that layer, and it's worth stating its actual
-claims plainly rather than vaguely: one-click integration between Kafka and
-Flink with schemas managed automatically through Schema Registry; a
-SQL-first developer experience (ANSI SQL, Python, Java, a browser workspace,
-a CLI, a VS Code extension); integrated security and access control shared
-with the rest of Confluent Platform; one CMF control plane that can manage
-Flink workloads across multiple Kubernetes clusters and regions; and
-enterprise support behind all of it. (Confluent's latest platform release
-also ships an MCP server for Flink — letting an AI agent manage jobs through
-natural language — which this project doesn't touch, but is worth knowing
-the platform now supports.)
-
-This project checks a specific, testable version of that pitch: can a real
-enrichment job be written, deployed, and observed **entirely through SQL and
-a managed console**, without anyone hand-operating a Flink cluster or
-writing a line of Java?
-
-## The key idea: a CMF Statement, not a job
-
-CMF doesn't have a separate "streaming job" object. Everything — a one-shot
-`CREATE TABLE`, a seed `INSERT`, and a long-running enrichment — is the same
-kind of resource: a **Statement**. Here's the actual detail view for the
-one that's still running:
-
-<figure>
-  <img
-    src="/screenshots/managed-flink-sql-demo/cmf-statement-detail-enrichment.png"
-    alt="CMF's detail view for the customer-click-enrichment statement: status RUNNING, Flink version v1_19, Kind INSERT_INTO, Bounded false, Append only true, Parallelism 1, JobManager 1x (0.5 CPU / 1 GiB), TaskManager 1x (1 CPU / 1 GiB), and the full SQL text: INSERT INTO customer_click_activity SELECT c.click_id, c.user_id, cu.customer_name, cu.customer_email, c.url, c.user_agent, c.view_time FROM clicks JOIN customers."
-  />
-  <figcaption>The running statement's own detail page in CMF.</figcaption>
-</figure>
-
-A few fields here are worth actually reading, not skimming past:
-
-- **Kind: `INSERT_INTO`** — even a continuously-running enrichment job is,
-  to CMF, just an `INSERT` statement. There's no separate "streaming
-  application" resource type to learn; the same `flink statement create`
-  command that runs a one-shot `CREATE TABLE` also runs this.
-- **Bounded: `false`** — this is what actually marks it as an unbounded,
-  continuously-running query rather than a batch job that finishes. CMF
-  infers this from the query itself; nobody flags it explicitly.
-- **Append only: `true`** — the sink only ever appends rows, never retracts
-  one. That's a direct, checkable consequence of this being a plain,
-  non-temporal stream-stream join with no aggregation — the kind of detail
-  that would flip to `false` the moment the query changed shape.
-- **Parallelism: 1**, one JobManager (0.5 CPU / 1 GiB), one TaskManager
-  (1 CPU / 1 GiB) — sized for a single lightweight demo statement, not
-  tuned for real throughput. Scaling this is a compute-pool setting, not a
-  code change.
-
-And the SQL itself is right there in the console — the exact statement
-that's running, not a paraphrase of it. Nothing about submitting this
-needed a JAR, a Dockerfile, or a JobManager REST call.
-
-## What was verified
-
-**The full lifecycle is visible in one place.** Building this enrichment
-table took six statements — create the two source tables, seed sample data
-into each, create the output table, then the enrichment `INSERT` itself —
-and all six show up, in order, as real CMF-tracked resources:
+Building the enrichment took six statements: create the two source tables, seed each, create the output table, then one `INSERT` that joins clicks to customers. All six show up in CMF:
 
 <figure>
   <img
     src="/screenshots/managed-flink-sql-demo/cmf-statements-list.png"
-    alt="CMF's Statements list for the sql-demo environment: create-clicks, create-customers, create-enrichment-table, seed-customers, and seed-clicks all Completed, and customer-click-enrichment Running — all on compute pool sql-demo-pool."
+    alt="CMF's Statements list: create-clicks, create-customers, create-enrichment-table, seed-customers and seed-clicks all Completed, and customer-click-enrichment Running, all on compute pool sql-demo-pool."
   />
-  <figcaption>Create, seed, enrich — the whole build, as six real statements.</figcaption>
+  <figcaption>Create, seed, enrich: the whole build as six tracked statements.</figcaption>
 </figure>
 
-**The environment itself, registered against a real Confluent Platform
-cluster:**
-
-<figure>
-  <img
-    src="/screenshots/managed-flink-sql-demo/cmf-environments.png"
-    alt="CMF's Flink environments list showing sql-demo, connected to Kubernetes cluster default-k8s-cluster, namespace flink-sql-demo, 7 resources across 2 types."
-  />
-  <figcaption>One environment, one real Kubernetes cluster behind it.</figcaption>
-</figure>
-
-**The native Flink job graph** — a separate UI from CMF's own, reached
-through the Flink CLI's `web-ui-forward`, showing the actual DAG: two
-sources, a join, and a sink writing to `customer_click_activity`:
-
-<figure>
-  <img
-    src="/screenshots/managed-flink-sql-demo/flink-job-graph.png"
-    alt="The classic Apache Flink dashboard's job graph for customer-click-enrichment: Source clicks and Source customers each pass through a Calc operator into a Join, then through another Calc into a Writer and Committer for customer_click_activity. Job state RUNNING, duration 34 minutes."
-  />
-  <figcaption>The classic Flink dashboard — a genuinely separate surface from CMF's own UI.</figcaption>
-</figure>
-
-**And the actual output, in a real Confluent Platform Control Center** —
-not a CLI dump, the enriched record itself, sitting in the topic:
-
-<figure>
-  <img
-    src="/screenshots/managed-flink-sql-demo/controlcenter-topics.png"
-    alt="Confluent Control Center's Topics view showing clicks, customer_click_activity, and customers, all Healthy, 6 partitions and 6 replicas each."
-  />
-  <figcaption>The same topics, viewed from Confluent Platform's own console.</figcaption>
-</figure>
+And the result is an enriched record on its own topic, shown here in Confluent Control Center:
 
 <figure>
   <img
     src="/screenshots/managed-flink-sql-demo/controlcenter-message-detail.png"
-    alt="Control Center's message viewer for customer_click_activity, showing a real enriched record: click_id c4, user_id 103, customer_name Carla Diaz, customer_email carla@example.com, url /products/bags, user_agent Safari/17, view_time 8."
+    alt="Control Center's message viewer for customer_click_activity showing an enriched record: click_id c4, user_id 103, customer_name Carla Diaz, customer_email carla@example.com, url /products/bags."
   />
-  <figcaption>A real enriched record — the join actually happened.</figcaption>
+  <figcaption>A real enriched record: the click now carries the customer's name and email.</figcaption>
 </figure>
 
-## Try it yourself
+## Things to pay attention to
 
-The [repo](https://github.com/ohad-israeli/managed-flink-sql-demo) has the
-whole thing: the CFK manifests for a real Confluent Platform deployment, the
-CMF/Operator install, all six SQL statements as separate ordered files
-(`sql/01_create_clicks.sql` through `sql/06_customer_click_enrichment.sql`),
-and `scripts/demo.sh start|stop` — a single script that brings the whole
-stack up (or pauses it) on demand, including the port-forwards, tested
-through a full cold restart with the enrichment job resuming correctly on
-its own. See the repo's README for the exact commands.
+**1. A continuous job is just a statement.** CMF has no separate "streaming application" object. The running enrichment shows as kind `INSERT_INTO`, **Bounded: false** (it never finishes) and **Append only: true** (the sink never retracts a row). That last flag is a consequence of this being a plain join with no aggregation, and it can change if the query's shape does.
 
-Full manifests, SQL, and scripts are in the
-[repo](https://github.com/ohad-israeli/managed-flink-sql-demo).
+<figure>
+  <img
+    src="/screenshots/managed-flink-sql-demo/cmf-statement-detail-enrichment.png"
+    alt="CMF's detail view for the customer-click-enrichment statement: status RUNNING, Kind INSERT_INTO, Bounded false, Append only true, Parallelism 1, and the full SQL text."
+  />
+  <figcaption>The running statement's detail page in CMF, with the exact SQL.</figcaption>
+</figure>
+
+**2. Resources are settings, not code.** Parallelism and JobManager/TaskManager sizes belong to the statement and its compute pool. We ran parallelism 1 with one small JobManager and TaskManager, which is sized for a demo, not for throughput.
+
+**3. Know what this does and doesn't prove.** The join is a plain stream-stream join over two small, hand-seeded tables, on a single-broker Kafka and a single-node minikube. We did not test volume, HA or a multi-node cluster.
+
+## Summary
+
+- **SQL in, enriched stream out.** No custom JAR, Dockerfile or JobManager calls.
+- **One place to submit and track Flink work** on your own Kubernetes, next to Confluent Platform.
+- **Size and scale are configuration.**
+- **What we ran:** six statements on CMF against Kafka, Schema Registry and Control Center deployed with Confluent for Kubernetes. The enrichment job ran continuously and wrote real enriched records, and a full stop and start of the stack resumed the job on its own.
+
+The Confluent for Kubernetes manifests, all six SQL files and the start/stop script are in the [repo](https://github.com/ohad-israeli/managed-flink-sql-demo).
