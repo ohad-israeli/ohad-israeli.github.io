@@ -1,0 +1,131 @@
+---
+title: "We Cut the Network Under a Live Kafka Producer. Here's What the Lease Did"
+description: "A Consul write lease decides which of two Kafka sites may take writes. We isolated a site, killed its agent and stopped arbiter members while a producer ran, and counted every write acknowledged after the failover."
+date: 2026-12-26
+tags: ["kafka", "disaster-recovery", "cluster-linking", "consul", "split-brain", "fencing", "confluent-platform"]
+repo: "https://github.com/ohad-israeli/kafka-dr-needs-a-referee"
+status: "active"
+draft: false
+---
+
+This is the technical deep-dive behind [Kafka DR Needs a Referee](/projects/kafka-dr-needs-a-referee), which
+makes the business case. Here is the mechanism, and what happened when we broke the network under it.
+
+The problem in one line: after a cut, two Kafka sites that can't reach each other must not both accept writes to the
+same topic. Cluster Linking doesn't decide that for you, so we gave the decision to a small arbiter and measured it.
+
+## The shape of it
+
+Two single-node Confluent Platform 8.3.2 sites (`site-a`, `site-b`) are joined by one bidirectional cluster link. A topic is
+writable on A and mirrored read-only on B. A three-member Consul 1.19 cluster (one member per site, one in a witness location)
+holds the lease. One Python agent per site is the only thing that talks to Consul, and the only thing that changes Kafka.
+
+<figure>
+  <img
+    src="/diagrams/kafka-dr-needs-a-referee.svg"
+    alt="Two Kafka sites joined by a cluster link. A lease agent next to each site renews a write lease held in a three-member Consul cluster with one member in each site and one in a witness location. A site that cannot renew its lease fences itself first; only then can the other site win the lock and fail the topic over."
+  />
+  <figcaption>
+    Agent A renews the lease every second. If it can't for 5 s, it fences site A. Agent B tries to take the lock, and
+    when it wins it fails the topic over.
+    Editable source: <a href="/diagrams/kafka-dr-needs-a-referee.drawio" download>kafka-dr-needs-a-referee.drawio</a>.
+  </figcaption>
+</figure>
+
+## The lease: a session with no health checks, on a neutral node
+
+The lease is a Consul lock on the key `dr/leader`, held through a session. The detail that matters is how the session is created.
+
+```python
+call("PUT", "/v1/catalog/register", {"Node": "dr-lease", "Address": "127.0.0.1"})
+call("PUT", "/v1/session/create", {"Name": "site-a", "TTL": "10s", "Behavior": "release",
+                                   "LockDelay": "5s", "Checks": [], "Node": "dr-lease"})
+call("PUT", f"/v1/kv/dr/leader?acquire={sess}", "site-a")
+```
+
+By default Consul ties a session to the node of the member you created it through. Stop that member and a perfectly healthy
+site loses its lease. Here, `Checks: []` removes the health checks and `Node: dr-lease` binds the session to a catalog node that
+belongs to no member. The final agent uses both; `Checks: []` on its own did not fix the problem (see below).
+
+## The fence: a deadline shorter than the lease
+
+The agent renews every second. Its own deadline is `TTL - MARGIN`, 5 s of a 10 s TTL. Past it, the agent stops trusting the lease and fences *its own* site:
+
+```python
+except ConnectionError as e:
+    if holding and time.monotonic() - last_ok > TTL - MARGIN:
+        fence(f"cannot renew for >{TTL-MARGIN:.0f}s ({e})")
+
+```
+
+The fence itself is one wildcard deny, with no per-tenant ACL edits:
+
+```bash
+kafka-acls --add --deny-principal 'User:*' --operation Write --topic '*'
+```
+
+A deny ACL beats any allow, so every writer is stopped with one record, and removing it restores the previous rules untouched.
+If renewals succeed again before the server declares the lease lost, the agent removes the fence itself.
+
+## The takeover: failover in the background
+
+A challenger that wins the lock, when the previous holder was the other site, runs `kafka-mirrors --failover` for the topics
+listed in the Consul key `dr/topics`. It does this on a **separate thread**, so lease renewals continue while the failover runs.
+Optionally it first denies writes on the old site as well (`REMOTE_FENCE=1`).
+
+## What we measured
+
+Every scenario runs a producer against site A at 20 records/s with a delivery log, cuts the network with `iptables` rules
+between containers grouped into three locations, then counts acknowledged writes. TTL 10 s, margin 5 s, lock delay 5 s.
+
+```text
+--- timeline relative to the fault (s1: site A isolated from B and the witness) ---
+  site-a agent: fence started                +5.3s
+  site-a agent: fence applied                +8.2s
+  site-b agent: lock acquired                +25.2s
+  site-b agent: failover done                +31.4s
+--- writes accepted by site-a ---
+  acked after the fence was applied          0
+  acked AFTER site-b finished failover       0   <-- must be 0 for no split-brain
+  last ack on site-a                         +7.8s
+```
+
+The fence landed about 17 s before the other site could even take the lock. The roughly 155 writes that A had accepted but not
+yet replicated were removed by `kafka-mirrors --truncate-and-restore` when A rejoined, after which end offsets matched on both sites.
+
+| Fault | What happened |
+|---|---|
+| Site A isolated from B and the witness | Fenced, B took over, 0 writes on A after failover |
+| A–B link cut, both still reach the witness | No fence, no failover, 1300/1300 delivered |
+| Witness cut from A and B | Same, no change |
+| Every link cut | A fenced itself, nobody promoted, writes rejected for 37 s, resumed after heal, no divergence |
+| A's agent killed, site A still up | B took over, but **A accepted 476 writes after the failover** |
+| Same, with `REMOTE_FENCE=1` | 0 writes on A after the failover |
+| One arbiter member stopped, then the arbiter leader | No effect, 1300/1300 delivered |
+
+We reran scenario s1 from a clean checkout of the repo. The result held (0 writes after the fence, 0 after the failover) but the
+timings moved: fence applied at +14.0 s instead of +8.2 s, lock acquired at +30.7 s instead of +25.2 s. The gap between them stayed
+near 17 s.
+
+## Things to pay attention to
+
+- **Two design mistakes only showed up under test.** First, with the default session binding, stopping an arbiter member dropped a
+  *healthy* site's lease after 5.8 s and 9.5 s in two runs, causing a false failover; `Checks: []` alone did not fix it, the neutral
+  node did. Second, our first agent ran the failover in its main loop, renewals paused for about 6 s, and the agent fenced the site it had just promoted.
+- **The fence is slower than the deadline.** It starts at +5 s but is applied at +8 s in one run and +14 s in another, because each
+  `kafka-acls` call starts a JVM. Size the margin against the slowest fence you measure, not the best.
+- **Consul invalidated the session about 20 s after the last renewal**, longer than the 10 s TTL plus the 5 s lock delay we configured.
+  We observed it and did not investigate why. It helps safety here, and costs recovery time.
+- **A dead agent breaks the model.** The fence is applied by the agent, so a site whose agent is down and whose network is cut off
+  from the promoter has no fence at all. The remote fence narrows the window; it doesn't close it.
+- **Not tested:** real WAN latency, clock skew, flapping links, many topics, an agent that hangs without dying, and Confluent Platform 7.9.
+
+## Summary
+
+- **A lease with a self-imposed deadline, shorter than the server's expiry, is what prevents split-brain.** The fence must land before anyone else can win.
+- **Bind the session to a neutral node with no health checks**, or stopping one arbiter member takes down a healthy site.
+- **Never let the failover block the renewal loop.**
+- **What we ran:** two Confluent Platform 8.3.2 sites with Cluster Linking, a three-member Consul 1.19 arbiter, `iptables` cuts and
+  process stops, on one Docker host with a live producer.
+
+Everything, including the captured output of each scenario, is in the [repo](https://github.com/ohad-israeli/kafka-dr-needs-a-referee).

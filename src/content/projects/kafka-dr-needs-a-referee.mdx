@@ -1,0 +1,64 @@
+---
+title: "Kafka DR Needs a Referee"
+description: "Cluster Linking copies your topics to a second site, but it can't tell you which site is allowed to write. A three-member Consul lease can. We cut the network under a live producer to see what happens."
+date: 2026-12-26
+tags: ["kafka", "disaster-recovery", "cluster-linking", "consul", "confluent-platform", "split-brain"]
+repo: "https://github.com/ohad-israeli/kafka-dr-needs-a-referee"
+status: "active"
+draft: false
+---
+
+<figure>
+  <img
+    src="/diagrams/kafka-dr-needs-a-referee-linkedin-hero.svg"
+    alt="Kafka DR needs a referee. Two Kafka sites and a three-member Consul arbiter: one site holds the write lease, the other stays a read-only mirror until it wins the lease."
+  />
+</figure>
+
+## The business need
+
+Picture a platform team that runs Kafka in two data centers for many internal teams. Every team owns its topics, and the platform promises that if one site is lost, those topics keep working from the other.
+
+Replication is the easy part. Cluster Linking mirrors each topic to the second site, byte for byte. The hard part is the moment the network breaks and each side asks the same question: *am I the one who should keep accepting writes?* If both answer yes, two copies of the same topic grow apart, and someone has to throw data away later. If both answer no, the platform is down for no good reason.
+
+Nothing in the link answers that question, and **the two sites can't answer it by talking to each other**, because the thing that broke is the conversation.
+
+## Who this helps
+
+- **Platform teams** offering Kafka DR to many tenants, where the topic is the unit of failover.
+- **Architects** who need to explain what happens to writes during a network partition.
+- **Resilience and DR leads** who have a replication story but no split-brain story.
+- **Operators** who run Kafka on VMs, with no managed arbiter to lean on.
+
+## The approach
+
+Add a referee that neither site controls: a **three-member Consul cluster**, one member in each site and one in a third location. A small agent next to each site holds a **write lease** in it. The site holding the lease may take writes. If it can't renew the lease, it **fences itself** with a single deny-write ACL, *before* the lease can expire and the other site can win it. Only the winner of the lock fails the topic over.
+
+<figure>
+  <img
+    src="/diagrams/kafka-dr-needs-a-referee.svg"
+    alt="Two Kafka sites joined by a cluster link. A lease agent next to each site renews a write lease held in a three-member Consul cluster with one member in each site and one in a witness location. A site that cannot renew its lease fences itself first; only then can the other site win the lock and fail the topic over."
+  />
+  <figcaption>
+    Each agent talks only to the arbiter, never to the other site. A site that loses the arbiter stops
+    writing on its own; the other site takes over once the lock is free.
+    Editable source: <a href="/diagrams/kafka-dr-needs-a-referee.drawio" download>kafka-dr-needs-a-referee.drawio</a>.
+  </figcaption>
+</figure>
+
+## Things to pay attention to
+
+We ran this on a single Docker host with real network cuts between three "locations", a producer writing throughout, and a script that counts every write acknowledged after the failover. The measured behavior is in the [deep dive](/projects/kafka-dr-lease-network-cut). Three things matter most:
+
+1. **The fence only works while the agent is alive.** When we stopped the agent but left its site running, the old site kept accepting writes: 476 landed after the other site had taken over. With an extra step on the winner (fence the old site remotely before failing over), it was zero. Both are measured, and the second still has a gap if the agent is dead *and* the site is unreachable.
+2. **Losing the arbiter is not losing the site.** With every link cut, nobody was promoted and the active site fenced itself, so it rejected writes for about 37 seconds until the network healed. That is the safe failure, and it is an outage.
+3. **The numbers come from one host.** We did not test real WAN latency, clock skew or many topics.
+
+## Summary
+
+- **Replication says where the data is. A lease says who may write.** DR needs both.
+- **The fence should land before the lease can be won elsewhere.** In our runs it did, by about 17 seconds when a site was isolated.
+- **Put the third arbiter member outside both sites**, so any single location can fail without blocking the decision.
+- **What we ran:** two Confluent Platform 8.3.2 sites linked with Cluster Linking, a three-member Consul 1.19 arbiter, and eight fault scenarios with a live producer.
+
+Configuration, agent code and the fault scripts are in the [repo](https://github.com/ohad-israeli/kafka-dr-needs-a-referee).
