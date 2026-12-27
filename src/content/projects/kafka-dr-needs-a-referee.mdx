@@ -11,7 +11,7 @@ draft: false
 <figure>
   <img
     src="/diagrams/kafka-dr-needs-a-referee-linkedin-hero.svg"
-    alt="Kafka DR needs a referee. Two Kafka sites and a three-member Consul arbiter: one site holds the write lease, the other stays a read-only mirror until it wins the lease."
+    alt="The network broke and only one site kept writing. Site A accepted writes until a fence landed about 8 seconds after the cut. Site B, a read-only mirror, took over at about 31 seconds. Measured with a live producer."
   />
 </figure>
 

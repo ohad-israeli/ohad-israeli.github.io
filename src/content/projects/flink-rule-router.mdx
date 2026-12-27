@@ -11,7 +11,7 @@ draft: false
 <figure>
   <img
     src="/diagrams/flink-rule-router-linkedin-hero.svg"
-    alt="One job, each customer's rules. Events stream into a Flink job on Confluent Platform for Flink that holds every customer's rules in state and matches each event against only that customer's rules as it arrives, with no redeploy when rules change."
+    alt="Alert on arrival, not on the next poll. Customers A, B and C each have their own rules. One Flink job checks every event against only its own customer's rules, and Customer B's alert fires as the event arrives."
   />
 </figure>
 

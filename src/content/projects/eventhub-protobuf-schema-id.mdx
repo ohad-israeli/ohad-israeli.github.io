@@ -11,7 +11,7 @@ draft: false
 <figure>
   <img
     src="/diagrams/eventhub-protobuf-schema-id-linkedin-hero.svg"
-    alt="Govern every reading, touch no device. Sensors publish raw Protobuf to Azure Event Hubs; Confluent Cloud ingests the stream and delivers schema-tagged topics, one schema per event type, with no device changes."
+    alt="Govern every reading, touch no device. Sensors keep publishing raw Protobuf to Azure Event Hubs. A managed connector with one small transform lands each event type on its own topic with its schema ID attached."
   />
 </figure>
 
