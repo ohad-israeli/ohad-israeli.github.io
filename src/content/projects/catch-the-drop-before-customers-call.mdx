@@ -83,7 +83,7 @@ The cycle-earlier rule is told the rhythm's length, which the model is not. That
 2. **Use it to flag for review, not to page automatically.** The model needs 20 windows before it gives a verdict (about 3 minutes here). After that, 15 of 74 normal windows were flagged, mostly on the slopes of the rhythm, all within the first 11 minutes and none after. The spike was **not detected at all**, and in an earlier run with a far larger drop only 3 of 7 windows were flagged. Whether the warm-up repeats after a restart, and what happens if the model pod is down, we did not test. Nothing in this lab turns a flag into an alert: the result is a topic, and deduplication and flapping control are yours to build.
 3. **The model server has no authentication and speaks plain HTTP.** The docs recommend a network policy; our local cluster did not enforce one, so we did not test it.
 4. **One model request per row.** We scored one row every 10 seconds, so we have no throughput numbers. The model server also downloads its weights from a public hub when it starts, unless you supply them.
-5. **Prerequisites:** a Flink 2.3 compute pool, the environment catalog, compile workers, and blob storage for the function JAR (S3, GCS or Azure Blob per the docs). We used an S3-compatible store inside the cluster.
+5. **Prerequisites:** a Flink 2.3 compute pool, the environment catalog, compile workers, and blob storage for the function JAR (S3, GCS or Azure Blob per the docs). The store can be local: we ran SeaweedFS's S3 API inside the cluster, with no cloud account. MinIO speaks the same API and should work too, but we did not test it.
 6. **One test cluster, synthetic traffic, two runs.** We did not test real seasonality over days, many series, or production load.
 
 ## Summary
