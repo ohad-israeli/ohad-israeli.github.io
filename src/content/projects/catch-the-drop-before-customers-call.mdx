@@ -1,0 +1,78 @@
+---
+title: "Catch the Drop Before Customers Call"
+description: "A fixed alert on orders per minute either misses the quiet-hour drop or pages everyone at every daily peak. We scored a live order stream with a forecasting model that runs next to Flink, in SQL, inside our own Kubernetes cluster."
+date: 2027-01-02
+tags: ["flink", "anomaly-detection", "confluent-platform-for-flink", "cmf", "kafka", "kubernetes"]
+repo: "https://github.com/ohad-israeli/flink-anomaly-detection-in-cluster"
+status: "active"
+draft: false
+---
+
+<figure>
+  <img
+    src="/diagrams/catch-the-drop-before-customers-call-linkedin-hero.svg"
+    alt="Orders per ten-second window with a model-predicted range, a sixty-second injected drop, and the windows the model flagged. A fixed alert below one hundred orders never fired. Measured on a test cluster with synthetic traffic."
+  />
+</figure>
+
+## The business need
+
+Picture a checkout platform that watches orders per minute. Traffic has a rhythm: busy in the afternoon, quiet at night. A fixed alert has to pick one number for all of it. Set it low, and a real drop at peak hour slides under the radar, because "low for 3pm" is still above "normal for 3am". Set it high, and it pages the team at every quiet hour.
+
+What the team wants is an alert that knows what *this* hour usually looks like, and it has to run where the data already lives. Sending order counts to an outside ML service is a project of its own.
+
+## Who this helps
+
+- **Payments and checkout teams** who learn about a drop from customers.
+- **Platform and SRE teams** who already run Flink on Kubernetes and want detection in SQL, not a separate data-science stack.
+- **Teams with data-residency limits**, where a metric can't leave the cluster.
+
+## The approach
+
+Confluent Manager for Apache Flink (CMF) 2.5 adds `AI_DETECT_ANOMALIES`, a Flink SQL function that asks a forecasting model whether each value is inside the range it expected. The model runs as a pod next to Flink, so nothing leaves the cluster. The whole detector is one statement: count orders per 10-second window, score each count, write the result to a topic.
+
+```sql
+AI_DETECT_ANOMALIES(CAST(orders AS DOUBLE), window_time,
+  JSON_OBJECT('model' VALUE 'ttm', 'minContextSize' VALUE 20))
+  OVER (ORDER BY window_time RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+```
+
+<figure>
+  <img
+    src="/diagrams/catch-the-drop-before-customers-call.svg"
+    alt="Inside one Kubernetes cluster: an order producer writes to an orders topic. A Flink 2.3 statement counts orders per ten-second window and scores each window with AI_DETECT_ANOMALIES, which calls a time-series model server over HTTP once per row. Results go to a scored topic. CMF submits the statement and stores the function JAR in an S3-compatible artifact store."
+  />
+  <figcaption>
+    The function calls a model server that runs in the same cluster, once per row. CMF submits the statement and
+    serves the function JAR from an artifact store.
+    Editable source: <a href="/diagrams/catch-the-drop-before-customers-call.drawio" download>catch-the-drop-before-customers-call.drawio</a>.
+  </figcaption>
+</figure>
+
+We fed it synthetic orders with a 3-minute rhythm and injected one 60-second drop to about half of normal. A fixed alert at "fewer than 100 or more than 300 per window" never fired. The model flagged 4 of the 7 windows inside the drop, **the first 6 seconds after it began**.
+
+<figure>
+  <img
+    src="/diagrams/catch-the-drop-flink-job.png"
+    alt="The Apache Flink dashboard showing the running detect-anomalies job: a Kafka source, a window aggregate, and an over aggregate that writes to the scored_order_rate topic."
+  />
+  <figcaption>The statement as Flink runs it: a Kafka source, a window aggregate and the scoring step, captured from the live cluster.</figcaption>
+</figure>
+
+## Things to pay attention to
+
+1. **It is a preview feature.** The documentation says interfaces may change, and it did not state licensing for the AI functions, so check that before planning on it.
+2. **It is not a free lunch on accuracy.** The model needs 20 windows before it gives a verdict (about 3 minutes here). After that, 15 of 74 normal windows were flagged, mostly on the slopes of the rhythm, and all within the first 11 minutes; none after. A second, smaller injection, a spike to double traffic, was **not detected at all**. In an earlier run with a far larger drop, only 3 of 7 windows were flagged. Treat it as a first filter with a review step, not an automatic pager.
+3. **The model server has no authentication and speaks plain HTTP.** The docs recommend a network policy; our local cluster did not enforce one, so we did not test it.
+4. **One model request per row**, and the model server downloads its weights from a public hub when it starts, unless you supply them.
+5. **Prerequisites:** a Flink 2.3 compute pool, the environment catalog, artifact storage on S3, GCS or Azure Blob, and compile workers.
+6. **One test cluster, synthetic traffic, two runs.** We did not test real seasonality over days, many series, or production load.
+
+## Summary
+
+- **A model that knows the rhythm beats one number for all hours**, at least for a drop that sits inside the normal range.
+- **Detection is a SQL statement**, and the model stays inside your cluster.
+- **Expect a learning period and false alarms**, and plan a human or a second check behind it.
+- **What we ran:** CMF 2.5.2 with Flink 2.3, Confluent Platform 8.3.2 (KRaft), `AI_DETECT_ANOMALIES` with the TinyTimeMixer model, on a single-node Kubernetes cluster.
+
+Manifests, SQL, the producer, the scoring script and both runs' raw results are in the [repo](https://github.com/ohad-israeli/flink-anomaly-detection-in-cluster).
