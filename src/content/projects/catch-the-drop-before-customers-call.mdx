@@ -1,5 +1,5 @@
 ---
-title: "Anomaly Detection in One Flink SQL Statement: What It Catches and What It Misses"
+title: "Catch the Drop Before Customers Call"
 description: "A fixed alert on orders per minute misses the drop at peak hour or pages everyone at night. We scored a live order stream with a forecasting model running next to Flink, in SQL, inside our own cluster, and compared it with two simple rules. It caught the drop, missed a spike, and a rule that knows the period did better."
 date: 2027-01-02
 tags: ["flink", "anomaly-detection", "confluent-platform-for-flink", "cmf", "kafka", "kubernetes"]
@@ -11,7 +11,7 @@ draft: false
 <figure>
   <img
     src="/diagrams/catch-the-drop-before-customers-call-linkedin-hero.svg"
-    alt="Orders per ten-second window with a model-predicted range, a sixty-second injected drop, and the windows the model flagged. A fixed alert below one hundred orders never fired. Measured on a test cluster with synthetic traffic."
+    alt="Scorecard from a test on synthetic orders: a drop to half of normal was flagged 6 seconds in, 4 of 7 windows. A spike to double was missed, 0 of 7. 15 of 74 normal windows were flagged, all early. One test cluster."
   />
 </figure>
 
