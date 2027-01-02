@@ -1,6 +1,6 @@
 ---
 title: "Catch the Drop Before Customers Call"
-description: "A fixed alert on orders per minute misses the drop at peak hour or pages everyone at night. We scored a live order stream with a forecasting model running next to Flink, in SQL, inside our own cluster, and compared it with two simple rules. It caught the drop, missed a spike, and a rule that knows the period did better."
+description: "A fixed alert on orders per minute misses the drop at peak hour or pages everyone at night. We scored a live order stream with a forecasting model running next to Flink, in SQL, inside our own cluster, and tried to give it its best case in five runs. It noticed a drop within seconds, but it was not better than a simple rule."
 date: 2027-01-02
 tags: ["flink", "anomaly-detection", "confluent-platform-for-flink", "cmf", "kafka", "kubernetes"]
 repo: "https://github.com/ohad-israeli/flink-anomaly-detection-in-cluster"
@@ -27,11 +27,11 @@ What the team wants is an alert that knows what *this* hour usually looks like, 
 - **Platform and SRE teams** who already run Flink on Kubernetes and want detection in SQL, not a separate data-science stack.
 - **Teams with data-residency limits**, where a metric can't leave the cluster.
 
-**The short version, from a synthetic test on one cluster:**
+**The short version, from five synthetic runs on one cluster:**
 
-- The model flagged a 60-second drop, the first window 6 seconds in, where a fixed alert stayed silent.
-- It **missed** a smaller spike entirely, and flagged about 1 in 5 normal windows during its first 11 minutes.
-- A simple rule that compares each window with the same point one cycle earlier did **better**, but you have to tell it the cycle length.
+- The model noticed a 60-second drop within 6 to 14 seconds of it starting, where the fixed alert in run 2 stayed silent. But it flagged only 1 to 4 of the 7 windows inside the drop, and it missed a slow decline completely.
+- It flagged between 1 in 13 and 1 in 5 of the normal windows in a run, all in the first 8 to 11 minutes, none after.
+- A simple rule that compares each window with the same point one cycle earlier detected more in every run. You have to tell it the cycle length. When the rhythm drifted, that rule raised false alarms on half of the normal windows and the model did not. That was the model's one clear advantage.
 
 ## The approach
 
@@ -55,11 +55,11 @@ AI_DETECT_ANOMALIES(CAST(orders AS DOUBLE), window_time,
   </figcaption>
 </figure>
 
-We fed it synthetic orders with a 3-minute rhythm and injected a 60-second drop to about half of normal, then a 60-second spike to double. A fixed alert at "fewer than 100 or more than 300 per window" never fired. We chose those limits so that the incidents stay inside the normal range, which is the situation the article is about, so it is a deliberately weak baseline. The model flagged 4 of the 7 windows inside the drop, **the first 6 seconds after it began**, and none of the spike.
+We fed it synthetic orders with a 3-minute rhythm (a compressed "day") and injected incidents of known length, so every flag can be scored. Run 2 is the clearest: a 60-second drop to about half of normal, then a 60-second spike to double, both inside the range of normal values. A fixed alert at "fewer than 100 or more than 300 per window" never fired. The model flagged 4 of the 7 windows inside the drop, **the first 6 seconds after it began**, and none of the spike.
 
-We then ran two simple rules on the same counts:
+We compared it with two simple rules on the same counts:
 
-| | Drop | Spike | False alarms on normal windows |
+| Run 2 | Drop | Spike | False alarms on normal windows |
 |---|---|---|---|
 | Model (`AI_DETECT_ANOMALIES`) | 4 of 7 | 0 of 7 | 15 of 74 |
 | Same window one cycle earlier, off by more than 25% | 6 of 7 | 7 of 7 | 13 of 74* |
@@ -67,7 +67,15 @@ We then ran two simple rules on the same counts:
 
 <sub>*All 13 fall in the windows one cycle after an incident, when the rule's reference is the incident itself.</sub>
 
-The cycle-earlier rule is told the rhythm's length, which the model is not. That is the model's case: no period to configure and no threshold to tune. We did not test that case, because we used one series with one rhythm.
+The cycle-earlier rule is told the rhythm's length, which the model is not. So we tried to make that count, and gave the model its best case in three more runs:
+
+| | What changed | Model: drop / spike flagged | Cycle-earlier rule | False alarms, model vs cycle-earlier rule |
+|---|---|---|---|---|
+| Run 3 | Longer run, incidents later (more learning time) | 1 of 7 / 1 of 7 | 6 of 7 / 6 of 7 | 11 of 116 vs 12 of 116 |
+| Run 4 | The rhythm's period drifts from 180 s to 120 s | 1 of 7 / 1 of 7 | 6 of 7 / 6 of 7 | 11 of 116 vs **57 of 116** |
+| Run 5 | A slow decline to half over 240 s | 0 of 25 (missed) | 12 of 25 | 8 of 104 vs 14 of 104 |
+
+The model did not get better with more learning time, and a slow decline is invisible to it: its forecast follows the decline down. Its advantage showed up only in run 4. With no period to configure, it kept the same false-alarm rate when the rhythm drifted, while the rule pinned to 180 seconds flagged half of the normal windows.
 
 <figure>
   <img
@@ -80,18 +88,19 @@ The cycle-earlier rule is told the rhythm's length, which the model is not. That
 ## Things to pay attention to
 
 1. **It is a preview feature.** The documentation says interfaces may change. It does not say whether the AI functions are free or need a separate license, so ask before you plan on it.
-2. **Use it to flag for review, not to page automatically.** The model needs 20 windows before it gives a verdict (about 3 minutes here). After that, 15 of 74 normal windows were flagged, mostly on the slopes of the rhythm, all within the first 11 minutes and none after. The spike was **not detected at all**, and in an earlier run with a far larger drop only 3 of 7 windows were flagged. Whether the warm-up repeats after a restart, and what happens if the model pod is down, we did not test. Nothing in this lab turns a flag into an alert: the result is a topic, and deduplication and flapping control are yours to build.
+2. **Use it to flag for review, not to page automatically.** The model needs 20 windows before it gives a verdict (about 3 minutes here). After that, 8 to 15 normal windows per run were flagged, mostly on the slopes of the rhythm, all within the first 11 minutes and none after. It flagged 0 to 4 of the 7 windows inside each drop, and never more than 1 of the 7 spike windows. Whether the warm-up repeats after a restart, and what happens if the model pod is down, we did not test. Nothing in this lab turns a flag into an alert: the result is a topic, and deduplication and flapping control are yours to build.
 3. **The model server has no authentication and speaks plain HTTP.** The docs recommend a network policy; our local cluster did not enforce one, so we did not test it.
 4. **One model request per row.** We scored one row every 10 seconds, so we have no throughput numbers. The model server also downloads its weights from a public hub when it starts, unless you supply them.
 5. **Prerequisites:** a Flink 2.3 compute pool, the environment catalog, compile workers, and blob storage for the function JAR (S3, GCS or Azure Blob per the docs). The store can be local: we ran SeaweedFS's S3 API inside the cluster, with no cloud account. MinIO speaks the same API and should work too, but we did not test it.
-6. **One test cluster, synthetic traffic, two runs.** We did not test real seasonality over days, many series, or production load.
+6. **One test cluster, synthetic traffic, five runs.** We did not test real seasonality over days, several series in one statement, or production load. The incidents and the rhythm are ours, so treat the numbers as a lab result, not a benchmark.
 
 ## Summary
 
 - **One number for all hours misses drops that stay inside the normal range.** Anything that knows the rhythm does better.
-- **Try the simple rule first.** A same-time-last-cycle comparison beat the model here. The model is worth testing when you don't know the period or have many different series.
+- **Try the simple rule first.** Comparing with the same point one cycle earlier detected more than the model in every run. The model is worth testing when the rhythm drifts or you can't state the period.
+- **Don't expect it to see a slow slide.** The forecast follows the decline down.
 - **Detection is one SQL statement**, and the model stays inside your cluster.
 - **Expect a learning period and false alarms**, and plan a human or a second check behind it.
 - **What we ran:** CMF 2.5.2 with Flink 2.3, Confluent Platform 8.3.2 (KRaft), `AI_DETECT_ANOMALIES` with the TinyTimeMixer model, on a single-node Kubernetes cluster.
 
-Manifests, SQL, the producer, the scoring script and both runs' raw results are in the [repo](https://github.com/ohad-israeli/flink-anomaly-detection-in-cluster).
+Manifests, SQL, the producer, the scoring scripts and all five runs' raw results are in the [repo](https://github.com/ohad-israeli/flink-anomaly-detection-in-cluster).
