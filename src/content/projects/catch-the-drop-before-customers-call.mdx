@@ -1,5 +1,5 @@
 ---
-title: "Catch the Drop Before Customers Call"
+title: "We Gave Flink's New AI Anomaly Detector Its Best Case. A One-Line Rule Still Won."
 description: "A fixed alert on orders per minute misses the drop at peak hour or pages everyone at night. We scored a live order stream with a forecasting model running next to Flink, in SQL, inside our own cluster, and tried to give it its best case in five runs. It noticed a drop within seconds, but it was not better than a simple rule."
 date: 2027-01-02
 tags: ["flink", "anomaly-detection", "confluent-platform-for-flink", "cmf", "kafka", "kubernetes"]
@@ -11,7 +11,7 @@ draft: false
 <figure>
   <img
     src="/diagrams/catch-the-drop-before-customers-call-linkedin-hero.svg"
-    alt="Scorecard from a test on synthetic orders: a drop to half of normal was flagged 6 seconds in, 4 of 7 windows. A spike to double was missed, 0 of 7. 15 of 74 normal windows were flagged, all early. One test cluster."
+    alt="Measured comparison on synthetic orders. Drop: the AI model flagged 4 of 7 windows, a simple rule 6 of 7. Spike: 0 of 7 against 7 of 7. Slow decline: 0 of 25 against 12 of 25. When the rhythm drifted, the model raised 11 false alarms in 116 windows and the rule 57 in 116."
   />
 </figure>
 
